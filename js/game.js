@@ -2433,6 +2433,19 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
 
   function resumeBattle() {
     if (!battle) return;
+    if (battle.double && battle.enemies && battle.enemies.length) {
+      // v3.8.1：雙打中途重新載入／匯入，恢復成可以繼續操作的狀態
+      battle.enemies.forEach(function (en) { if (en && en.caught) en.hp = 0; });
+      if (aliveEnemies().length === 0) { winBattle(); return; }
+      syncDoubleTarget();
+      if (battle._resolvingPending || battle._doubleAwait || battle.phase === "resolving") {
+        battle._resolvingPending = false;
+        battle._doubleAwait = false;
+        battle._doubleContinue = null;
+        beginDoubleCommandRound();
+        return;
+      }
+    }
     if (battle.phase === "quiz" && battle.question) { renderQuiz(); }
     else if (battle.phase === "explain") { showExplain(battle.explainText || ""); }
     else showCommands();
@@ -2451,14 +2464,26 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
   function aliveEnemies() {
     if (!battle) return [];
     if (!battle.double) return battle.enemy && battle.enemy.hp > 0 ? [battle.enemy] : [];
-    return (battle.enemies || []).filter(function (e) { return e && e.hp > 0; });
+    return (battle.enemies || []).filter(function (e) { return e && e.hp > 0 && !e.caught; });
+  }
+  function enemyGone(e) { return !e || e.hp <= 0 || !!e.caught; }
+  /* v3.8.1 雙打修正：玩家行動把其中一隻敵人打倒／收服後，要回到原本的行動佇列繼續結算
+     （其他敵人仍會行動、回合結束效果、下一回合指令）。這個接續函式不能存檔，
+     所以另外用 _doubleAwait 記錄「正在等這個接續」，重新載入時可以安全恢復。 */
+  function continueDoubleAfterEnemyGone() {
+    var cont = battle._doubleContinue;
+    battle._doubleContinue = null;
+    battle._doubleAwait = false;
+    if (typeof cont === "function") { cont(); return; }
+    battle._resolvingPending = false;
+    endOfTurnEffects(function () { beginDoubleCommandRound(); });
   }
   function syncDoubleTarget() {
     if (!battle || !battle.double) return;
     if (!battle.enemies) return;
-    if (!battle.enemies[battle.targetEnemy] || battle.enemies[battle.targetEnemy].hp <= 0) {
+    if (enemyGone(battle.enemies[battle.targetEnemy])) {
       for (var i = 0; i < battle.enemies.length; i++) {
-        if (battle.enemies[i].hp > 0) { battle.targetEnemy = i; break; }
+        if (!enemyGone(battle.enemies[i])) { battle.targetEnemy = i; break; }
       }
     }
     battle.enemy = battle.enemies[battle.targetEnemy];
@@ -2563,7 +2588,7 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
   }
   function enqueueEnemyIntents() {
     (battle.enemies || []).forEach(function (e, i) {
-      if (!e || e.hp <= 0) return;
+      if (enemyGone(e)) return;
       var stages = (battle.eStagesArr && battle.eStagesArr[i]) || { atk: 0, def: 0, spd: 0 };
       var targets = (battle.actives || []).filter(function (pi) { return state.party[pi] && state.party[pi].hp > 0; });
       if (!targets.length) return;
@@ -2588,8 +2613,11 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
     var queue = battle.pending.slice();
     battle.pending = [];
     battle._resolvingPending = true;
+    battle._doubleAwait = false;
     function next() {
       if (!battle || battle.over) return;
+      battle._doubleContinue = null;
+      battle._doubleAwait = false;
       if (aliveEnemies().length === 0) { winBattle(); return; }
       if (!livingPartyIndices().length) { loseBattle(); return; }
       if (!queue.length) { done(); return; }
@@ -2603,14 +2631,15 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
         battle.normalAttack = act.normalAttack;
         battle.targetEnemy = act.targetEnemy || 0;
         syncDoubleTarget();
-        if (!battle.enemy || battle.enemy.hp <= 0) { next(); return; }
+        if (enemyGone(battle.enemy)) { next(); return; }
+        battle._doubleContinue = next;
         runPlayerAction(act.factor, act.prefix || "", act.subj, function () {
           if (!battle || battle.over) return;
           next();
         });
       } else {
         var e = battle.enemies[act.enemyIdx];
-        if (!e || e.hp <= 0) { next(); return; }
+        if (enemyGone(e)) { next(); return; }
         var tIdx = act.targetPartyIdx;
         if (!state.party[tIdx] || state.party[tIdx].hp <= 0) {
           var alts = (battle.actives || []).filter(function (pi) { return state.party[pi] && state.party[pi].hp > 0; });
@@ -2658,7 +2687,8 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
     (battle.enemies || []).forEach(function (e, i) {
       var el = $("#enemy-mon-" + i);
       if (!el) return;
-      if (e.hp <= 0) { el.classList.add("fainted"); return; }
+      el.classList.toggle("caught", !!e.caught);
+      if (enemyGone(e)) { el.classList.add("fainted"); return; }
       el.classList.remove("fainted");
       mountSprite(el, SPECIES[e.sid].sprite, i === 0 ? 4 : 3.5);
     });
@@ -2678,6 +2708,7 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
     if (!isDouble()) return "";
     return '<div class="target-row" id="target-row">' +
       (battle.enemies || []).map(function (e, i) {
+        if (e && e.caught) return '<button class="btn target-btn dead caught" disabled>已收服</button>';
         if (!e || e.hp <= 0) return '<button class="btn target-btn dead" disabled>倒下</button>';
         var sel = (battle.targetEnemy === i) ? " selected" : "";
         return '<button class="btn target-btn' + sel + '" data-target="' + i + '">瞄準 ' + esc(SPECIES[e.sid].name) +
@@ -2693,8 +2724,18 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
         updateHuds();
         $all(".target-btn").forEach(function (x) { x.classList.remove("selected"); });
         b.classList.add("selected");
+        refreshCaptureButton();
       };
     });
+  }
+  /* v3.8.1：雙打切換瞄準目標後，捕捉掣要按新目標的 HP 重新判斷 */
+  function refreshCaptureButton() {
+    var cb = $("#cmd-capture");
+    if (!cb || !battle) return;
+    var isBossNow = battle.boss && battle.waveIndex === battle.waves.length - 1;
+    var ok = canCapture();
+    cb.disabled = !ok;
+    cb.title = isBossNow ? "頭目無法捕捉" : ok ? "捕捉" : "敵方 HP 低於 " + Math.round(CFG.CAPTURE_HP_RATIO * 100) + "% 才能捕捉";
   }
 
   function activeMon() { return state.party[battle.active]; }
@@ -2822,10 +2863,12 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
     var hiddenMark = (sp.hidden || sp.rarity === "hidden") ? "★ " : "";
     el.classList.toggle("hud-active", !!opts.active);
     el.classList.toggle("hud-target", !!opts.targeted);
+    el.classList.toggle("hud-caught", !!opts.caught);
     el.classList.toggle("hud-hidden", !!(sp.hidden || sp.rarity === "hidden"));
     el.innerHTML =
       '<div class="hud-row"><span class="hud-name">' + targetMark + activeMark + hiddenMark + namePrefix + esc(sp.name) + '</span><span class="hud-lv">Lv' + mon.level + "</span></div>" +
       '<div class="hud-tags">' + typeBadgesHtml(mon.sid) +
+      (opts.caught ? '<span class="tag tag-caught">已收服</span>' : (enemyGone(mon) && mon.hp <= 0 && opts.doubleEnemy ? '<span class="tag tag-down">倒下</span>' : "")) +
       ((sp.hidden || sp.rarity === "hidden") ? '<span class="tag tag-hidden">★ 隱藏稀有</span>' : "") +
       statusHtml(mon, opts.extraStatus || "") + stagesHtml(stages || { atk: 0, def: 0, spd: 0 }) +
       (opts.boss ? '<span class="tag" style="background:#f2bfae">無法捕捉</span>' :
@@ -2838,14 +2881,17 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
     if (battle.double) {
       (battle.enemies || []).forEach(function (e, i) {
         fillHud($("#hud-enemy-" + i), e, (battle.eStagesArr && battle.eStagesArr[i]) || {}, {
-          targeted: battle.targetEnemy === i && e.hp > 0,
+          targeted: battle.targetEnemy === i && !enemyGone(e),
+          caught: !!e.caught,
+          doubleEnemy: true,
           capturable: true,
           boss: false
         });
         var em = $("#enemy-mon-" + i);
         if (em) {
-          em.classList.toggle("is-target", battle.targetEnemy === i && e.hp > 0);
-          em.classList.toggle("fainted", e.hp <= 0);
+          em.classList.toggle("is-target", battle.targetEnemy === i && !enemyGone(e));
+          em.classList.toggle("fainted", enemyGone(e));
+          em.classList.toggle("caught", !!e.caught);
         }
       });
       (battle.actives || []).forEach(function (pi, i) {
@@ -3643,6 +3689,32 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
         if (hiddenReset) {
           msg += "★ 隱藏精靈的力量收斂了——它回到 Lv1・第一階（" + SPECIES[catchSid].name + "），需要重新慢慢養成，練成後會非常強大！";
         }
+        if (battle.double && battle.enemies && battle.enemies.length > 1) {
+          // v3.8.1 雙打修正：只把被收服的那一隻移出戰場，另一隻仍在就繼續戰鬥
+          var cIdx = battle.enemies.indexOf(e);
+          if (cIdx < 0) cIdx = battle.targetEnemy || 0;
+          e.caught = true;
+          e.hp = 0;
+          if (!battle.koCounted) battle.koCounted = {};
+          battle.koCounted[String(cIdx)] = true;
+          var cNode = $("#enemy-mon-" + cIdx);
+          if (cNode) { cNode.classList.add("fainted"); cNode.classList.add("caught"); }
+          say(msg, function () {
+            battle.over = false;
+            showEvolutionThen(function () {
+              if (!battle || battle.over) return;
+              if (aliveEnemies().length === 0) { winBattle(); return; }
+              syncDoubleTarget();
+              remountDoubleSprites();
+              say(SPECIES[e.sid].name + " 被收服了！還有對手！", function () {
+                updateHuds();
+                if (battle._resolvingPending) { battle._doubleAwait = true; continueDoubleAfterEnemyGone(); return; }
+                showCommands();
+              });
+            });
+          });
+          return;
+        }
         say(msg, function () {
           // 捕捉後跳過剩餘波次？較合理：收服當前這隻後若還有下一隻就繼續
           battle.over = false;
@@ -3768,11 +3840,12 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
         window.SFX.play("faint");
         (battle.enemies || []).forEach(function (en, i) {
           var node = $("#enemy-mon-" + i);
-          if (node && en.hp <= 0) node.classList.add("fainted");
+          if (node && enemyGone(en)) node.classList.add("fainted");
         });
         say(SPECIES[e.sid].name + " 倒下了！還有對手！", function () {
           updateHuds();
-          if (battle._resolvingPending) return;
+          // v3.8.1 雙打修正：以前這裡直接 return，行動佇列永遠不會繼續 → 卡住
+          if (battle._resolvingPending) { battle._doubleAwait = true; continueDoubleAfterEnemyGone(); return; }
           showCommands();
         });
         return;
