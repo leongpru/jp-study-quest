@@ -878,3 +878,58 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible {
   position: absolute; right: -7px; top: -8px; font-size: 13px; line-height: 1;
   background: #8f1d1d; color: #ffd84a; border-radius: 50%; padding: 1px 2px;
 }
+
+/* v1.2 hidden rare */
+.tag-hidden { background: linear-gradient(90deg,#5a2a8a,#c070ff); color: #fff8e0; font-weight: 800; border: 2px solid #2a1040; }
+.tag-hidden-mini { background: #6a30a0; color: #ffe9a0; font-size: 10px; padding: 1px 4px; border-radius: 4px; margin-left: 2px; }
+.dex-cell.dex-hidden { border-color: #8a40c0; box-shadow: inset 0 0 0 2px #e0c0ff; }
+.dex-cell.dex-hidden.unknown { background: #b8a0c8; }
+.hud-hidden .hud-name { color: #7a20b0; text-shadow: 0 0 4px #e0b0ff; }
+
+/* v1.2 逃跑 */
+.cmd-grid.v2 .cmd-flee { background: #d9d3c2; box-shadow: inset 0 -4px 0 #9a927c, inset 0 3px 0 #f4f0e4, 2px 2px 0 rgba(0,0,0,0.35); font-size: 18px; }
+.flee-actions { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+.flee-overlay { background: rgba(20, 18, 36, 0.94); }
+/* v1.2 第三幕起禁用提示 */
+.quiz-helpers .hint-locked:disabled { font-size: 13px; }
+
+/* ---------------- v1.2 保管箱精靈換金幣 ---------------- */
+.box-sell-note { font-size: 13px; color: var(--ink-soft); margin: -2px 0 6px; }
+.box-slot { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.box-slot .mon-card { flex: 1 1 auto; width: 100%; }
+.box-sell-btn {
+  width: 100%; min-height: 40px;
+  background: #f6df8a;
+  box-shadow: inset 0 -4px 0 #c79a22, inset 0 3px 0 #fff6c8, 2px 2px 0 rgba(0,0,0,0.35);
+  font-weight: 900;
+}
+.box-sell-btn:hover:not(:disabled) { background: #ffe39a; }
+.box-sell-overlay {
+  position: absolute; inset: 0; z-index: 30;
+  background: rgba(10, 8, 16, 0.66);
+  display: flex; align-items: center; justify-content: center;
+  padding: 14px;
+}
+.box-sell-dialog {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  background: #fbf7e6;
+  padding: 14px 16px;
+  text-align: center;
+}
+.box-sell-dialog h3 { margin: 0 0 8px; font-size: 20px; letter-spacing: 1px; }
+.box-sell-mon { display: flex; align-items: center; justify-content: center; gap: 10px; text-align: left; margin: 4px 0 8px; }
+.box-sell-mon .m-name { font-weight: 900; font-size: 17px; }
+.box-sell-mon .m-sub { font-size: 13px; color: var(--ink-soft); }
+.box-sell-gain { margin: 6px 0; font-size: 18px; }
+.box-sell-gain b { color: #8a6410; }
+.box-sell-after { margin: 2px 0 6px; font-size: 14px; }
+.box-sell-warn {
+  margin: 6px 0; padding: 6px 8px;
+  border: 3px solid #a33b2a; background: #fbe3dc; color: #7a2418;
+  font-weight: 900; font-size: 15px;
+}
+.box-sell-final { margin: 6px 0 10px; font-size: 14px; }
+.box-sell-actions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
+.box-sell-actions .btn { min-width: 120px; }
