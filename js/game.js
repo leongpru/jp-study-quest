@@ -36,6 +36,16 @@
   function deepClone(o) { return JSON.parse(JSON.stringify(o)); }
 
   function speciesOf(mon) { return SPECIES[mon.sid]; }
+  function isHiddenSpecies(sid) {
+    var sp = SPECIES[sid];
+    return !!(sp && (sp.hidden || sp.rarity === "hidden"));
+  }
+  function hiddenBadgeText(sid) {
+    return isHiddenSpecies(sid) ? "★ 隱藏稀有 " : "";
+  }
+  function wildName(sid) {
+    return hiddenBadgeText(sid) + SPECIES[sid].name;
+  }
   function subjectOfSpecies(sid) { return SPECIES[sid].subject; }
 
   function typesOf(monOrSid) {
@@ -136,6 +146,10 @@
       }
     }
   }
+  function isTopTierSpecies(sp) {
+    if (!sp || sp.line === "boss") return false;
+    return !sp.evolvesTo || (sp.stage || 1) >= 3;
+  }
   function finaleUnlockedFor(s) {
     s = s || state;
     var act3 = (s.actsCleared || []).indexOf(3) >= 0 || (s.clearedFloors || []).indexOf(CFG.FINAL_BOSS_FLOOR) >= 0 || !!s.champion;
@@ -143,7 +157,7 @@
     var map = { vocab: false, kanji: false, grammar: false, conjugation: false, dialogue: false };
     (s.party || []).concat(s.box || []).forEach(function (m) {
       var sp = SPECIES[m.sid];
-      if (sp && sp.line !== "boss" && !sp.evolvesTo) map[sp.subject] = true;
+      if (isTopTierSpecies(sp)) map[sp.subject] = true;
     });
     D.SUBJECT_ORDER.forEach(function (k) { if (map[k]) maxed++; });
     var keys = (s.climbKeys || 0) >= (CFG.CLIMB_KEYS_FOR_FINALE || 3);
@@ -300,10 +314,11 @@
    * 純前端、免伺服器：把整個存檔 JSON 壓縮（瀏覽器內建 CompressionStream；沒有就用內建簡易壓縮）
    * 再轉成 Base64 文字，加上格式標記與檢查碼，方便複製到另一部裝置貼上匯入。
    */
-  var SAVE_CODE_TAG = "JPQ11";
+  var SAVE_CODE_TAG = "JPQ12";
+  var SAVE_CODE_TAG_LEGACY = ["JPQ11", "JPQ12"];
   var SAVE_FILE_TAG = "jp-study-quest-save";
-  var OTHER_GAME_FILE_TAG = "xueshi-jingling-dungeon-save"; // 「學識精靈地下城」的存檔檔標記
-  var MSG_OTHER_GAME = "這是「學識精靈地下城」的存檔，不能在「日語精靈地下城」使用。請貼上「日語精靈地下城」匯出的存檔碼（JPQ11-…）。目前的進度沒有改變。";
+  var OTHER_GAME_FILE_TAG = "xueshi-jingling-dungeon-save";
+  var MSG_OTHER_GAME = "這是「學識精靈地下城」的存檔，不能在「日語精靈地下城」使用。請貼上「日語精靈地下城」匯出的存檔碼（JPQ12-…／舊版 JPQ12-…／舊版 JPQ11-…）。目前的進度沒有改變。";
 
   function fnv1a(bytes) {
     var h = 0x811c9dc5;
@@ -374,7 +389,7 @@
     if (!raw && state) raw = JSON.stringify(state);
     return raw;
   }
-  /** 產生存檔碼：JPQ11-<Z|L|P>-<檢查碼>-<內容> */
+  /** 產生存檔碼：JPQ12-<Z|L|P>-<檢查碼>-<內容>（仍接受舊版 JPQ11） */
   function makeSaveCode() {
     var json = currentSaveJson();
     if (!json) return Promise.reject(new Error("no save"));
@@ -424,14 +439,14 @@
         return validateImportedSave(obj);
       }
       t = t.replace(/[\uFF01-\uFF5E]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); });
-      var mm = /^JPQ11-([ZLP])-([0-9a-fA-F]{8})-([A-Za-z0-9\-_]+)$/.exec(t);
+      var mm = /^(JPQ1[12])-([ZLP])-([0-9a-fA-F]{8})-([A-Za-z0-9\-_]+)$/.exec(t);
       if (!mm) {
-        if (/^JPQ11/i.test(t)) throw saveError(MSG_DAMAGED);
-        if (/^SQ35/i.test(t)) throw saveError(MSG_OTHER_GAME);
+        if (/^JPQ1[12]/i.test(t)) throw saveError(MSG_DAMAGED);
+        if (/^SQ3[567]/i.test(t)) throw saveError(MSG_OTHER_GAME);
         throw saveError("這不是「日語精靈地下城」的存檔碼。請確認貼上的是本遊戲匯出的存檔碼。目前的進度沒有改變。");
       }
-      var method = mm[1], sum = mm[2].toLowerCase(), payload;
-      try { payload = b64ToBytes(mm[3]); } catch (e) { throw saveError(MSG_DAMAGED); }
+      var method = mm[2], sum = mm[3].toLowerCase(), payload;
+      try { payload = b64ToBytes(mm[4]); } catch (e) { throw saveError(MSG_DAMAGED); }
       var bytesP;
       if (method === "Z") {
         if (typeof DecompressionStream !== "function") throw saveError("這部裝置的瀏覽器太舊，無法解開這個存檔碼。請改用存檔檔，或更新瀏覽器。");
@@ -457,6 +472,7 @@
     if (!state.settings) state.settings = { sound: true };
     window.SFX.setEnabled(state.settings.sound !== false);
     closeModal();
+    var hiddenGoneImp = discardHiddenSavedBattle();
     if (state.savedBattle && !state.savedBattle.over && state.savedBattle.enemy) {
       battle = state.savedBattle;
       if (!battle.waves) { battle.waves = [battle.enemy]; battle.waveIndex = 0; }
@@ -464,7 +480,7 @@
       if (!battle.eStages) battle.eStages = { atk: 0, def: 0, spd: 0 };
       renderBattle();
       resumeBattle();
-    } else renderHub();
+    } else renderHub(hiddenGoneImp ? HIDDEN_RELOAD_MSG : null);
     toast("已匯入存檔：訓練家 " + state.trainerName + " 的進度已接續！");
   }
   function confirmImport(obj) {
@@ -516,7 +532,7 @@
       '<div class="st-info" id="st-export-info"></div></div>' +
       '<div class="st-sec"><b>② 匯入：接續另一部裝置的進度</b>' +
       '<p class="st-note">把存檔碼貼在下面，或選擇存檔檔。匯入前會先請你確認；錯誤的存檔碼不會影響目前進度。</p>' +
-      '<textarea class="st-code" id="st-import-code" rows="3" placeholder="在這裡貼上存檔碼（JPQ11-…）" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>' +
+      '<textarea class="st-code" id="st-import-code" rows="3" placeholder="在這裡貼上存檔碼（JPQ12-…／舊版 JPQ11-…）" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>' +
       '<div class="st-info st-error" id="st-import-msg" role="alert"></div>' +
       '<div class="st-btns"><button class="btn btn-primary btn-small" id="st-import">讀取存檔碼</button>' +
       '<label class="btn btn-small st-file-label" for="st-file">選擇存檔檔</label>' +
@@ -845,8 +861,16 @@
   /* ======================= 進化 ======================= */
   function evoNeed(sp) {
     var E = CFG.EVOLUTION;
-    if (sp.stage === 1) return { count: E.STAGE2, level: E.STAGE2_LEVEL || 1 };
-    return { count: E.STAGE3, level: E.STAGE3_LEVEL || 1 };
+    var need;
+    if (sp.stage === 1) need = { count: E.STAGE2, level: E.STAGE2_LEVEL || 1 };
+    else if (sp.stage === 2) need = { count: E.STAGE3, level: E.STAGE3_LEVEL || 1 };
+    else if (sp.stage === 3) need = { count: E.STAGE4 || 55, level: E.STAGE4_LEVEL || 22 };
+    else need = { count: E.STAGE5 || 80, level: E.STAGE5_LEVEL || 26 };
+    if (sp.hidden || sp.rarity === "hidden") {
+      var mult = E.HIDDEN_STAGE_MULT || 1.15;
+      need = { count: Math.ceil(need.count * mult), level: need.level + 1 };
+    }
+    return need;
   }
   function evoTarget(mon) {
     var sp = SPECIES[mon.sid];
@@ -862,7 +886,11 @@
     var count = state.subjectCorrect[sp.subject] || 0;
     if (!sp.evolvesTo) return { text: sp.line === "boss" ? "" : "已是最終階段", pct: 100, count: count, need: count };
     var need = evoNeed(sp);
-    var from = sp.stage === 1 ? 0 : CFG.EVOLUTION.STAGE2;
+    var from = 0;
+    if (sp.stage === 2) from = CFG.EVOLUTION.STAGE2;
+    else if (sp.stage === 3) from = CFG.EVOLUTION.STAGE3;
+    else if (sp.stage === 4) from = CFG.EVOLUTION.STAGE4 || CFG.EVOLUTION.STAGE3;
+    else if (sp.stage >= 5) from = CFG.EVOLUTION.STAGE5 || CFG.EVOLUTION.STAGE4 || CFG.EVOLUTION.STAGE3;
     var pct = clamp((count - from) / Math.max(1, need.count - from), 0, 1) * 100;
     var lvOk = (mon.level || 1) >= need.level;
     var text = SUBJECTS[sp.subject].name + "答對 " + count + "／" + need.count + " 題　＋　Lv" + need.level +
@@ -875,7 +903,7 @@
     allOwned().forEach(function (mon) {
       var guard = 0;
       var to = evoTarget(mon);
-      while (to && guard++ < 3) {
+      while (to && guard++ < 6) {
         var fromSid = mon.sid;
         var ratio = mon.hp / Math.max(1, maxHp(mon));
         mon.sid = to;
@@ -1053,6 +1081,7 @@
         if (b.getAttribute("data-act") === "continue") {
           state = load();
           window.SFX.setEnabled(state.settings.sound !== false);
+          var hiddenGone = discardHiddenSavedBattle();
           if (state.savedBattle && !state.savedBattle.over) {
             battle = state.savedBattle;
             if (!battle.waves) { battle.waves = [battle.enemy]; battle.waveIndex = 0; }
@@ -1061,7 +1090,7 @@
             renderBattle();
             resumeBattle();
           } else {
-            renderHub();
+            renderHub(hiddenGone ? HIDDEN_RELOAD_MSG : undefined);
           }
         } else if (b.getAttribute("data-act") === "import") {
           openSaveTransfer();
@@ -1232,7 +1261,7 @@
       d.insertAdjacentHTML("beforeend", "<span>" + esc(SPECIES[m.sid].name) + "</span><span>" + m.hp + "/" + maxHp(m) + "</span>");
       cp.appendChild(d);
     });
-    if (state.box.length) cp.insertAdjacentHTML("beforeend", '<span style="font-size:13px">保管箱：' + state.box.length + " 隻</span>");
+    if (state.box.length) cp.insertAdjacentHTML("beforeend", '<span class="camp-box-count" style="font-size:13px">保管箱：' + state.box.length + " 隻</span>");
     var camp = $(".camp");
     if (camp && !$("#five-subject-box")) {
       var wrap = document.createElement("div");
@@ -1461,6 +1490,87 @@
     var node = state.climbNode ? findClimbNode(state.climbNode) : null;
     return node ? node.row : 0;
   }
+
+  /* ======================= v1.2 隱藏稀有：打不過（逃跑／戰敗／中途關閉）後，下一次改出普通怪物（對齊學識版 v3.7.1） ======================= */
+  function battleHasHiddenRare(b) {
+    if (!b || b.boss) return false;
+    var list = [];
+    if (b.enemy) list.push(b.enemy);
+    (b.waves || []).forEach(function (e) { list.push(e); });
+    (b.enemies || []).forEach(function (e) { list.push(e); });
+    return list.some(function (e) { return e && (e._hiddenRare || isHiddenSpecies(e.sid)); });
+  }
+  /** 舊 v1.2 存檔用單一 _skipHiddenOnce（"node:<id>"／"grind:<row>"）：轉成按幕記錄的 hiddenSkip */
+  function migrateLegacyHiddenSkip() {
+    if (!state || !state._skipHiddenOnce) return;
+    var legacy = String(state._skipHiddenOnce);
+    delete state._skipHiddenOnce;
+    if (!state.hiddenSkip) state.hiddenSkip = { nodes: {}, grind: {} };
+    if (!state.hiddenSkip.nodes) state.hiddenSkip.nodes = {};
+    if (!state.hiddenSkip.grind) state.hiddenSkip.grind = {};
+    var act = String(state.climbAct || 1);
+    if (legacy.indexOf("node:") === 0) state.hiddenSkip.nodes[act + ":" + legacy.slice(5)] = true;
+    else if (legacy.indexOf("grind:") === 0) state.hiddenSkip.grind[act + ":" + legacy.slice(6)] = true;
+  }
+  function markHiddenSkip(b) {
+    if (!state || !battleHasHiddenRare(b)) return;
+    migrateLegacyHiddenSkip();
+    if (!state.hiddenSkip) state.hiddenSkip = { nodes: {}, grind: {} };
+    if (!state.hiddenSkip.nodes) state.hiddenSkip.nodes = {};
+    if (!state.hiddenSkip.grind) state.hiddenSkip.grind = {};
+    var act = String(state.climbAct || 1);
+    if (b.isGrind) state.hiddenSkip.grind[act + ":" + (b.grindRow || 0)] = true;
+    else if (b.climbNodeId) state.hiddenSkip.nodes[act + ":" + b.climbNodeId] = true;
+  }
+  /** 這次進入是否要保證普通怪物；若是，消耗掉這一次的保證 */
+  function takeHiddenSkip(kind, key) {
+    var hs = state && state.hiddenSkip;
+    migrateLegacyHiddenSkip();
+    hs = state && state.hiddenSkip;
+    if (!hs) return false;
+    var bag = kind === "grind" ? hs.grind : hs.nodes;
+    var k = String(state.climbAct || 1) + ":" + key;
+    if (bag && bag[k]) { delete bag[k]; return true; }
+    return false;
+  }
+  function normalSidFrom(pool, avoid) {
+    var list = (pool || []).filter(function (sid) { return !isHiddenSpecies(sid) && sid !== avoid; });
+    if (!list.length) list = (pool || []).filter(function (sid) { return !isHiddenSpecies(sid); });
+    return list.length ? list[randInt(list.length)] : null;
+  }
+  /** 重新載入／匯入時：未完成的隱藏稀有戰鬥視為「當刻打不過」，丟棄戰鬥並回到原本階梯 */
+  var HIDDEN_RELOAD_MSG = "上次遇到的隱藏稀有敵人已經離開了，回到原本的階梯。下次再來時會遇到普通怪物。";
+  function discardHiddenSavedBattle() {
+    var sb = state && state.savedBattle;
+    if (!sb || sb.over || !battleHasHiddenRare(sb)) return false;
+    markHiddenSkip(sb);
+    state.savedBattle = null;
+    state.party.concat(state.box || []).forEach(function (m) { m.hp = maxHp(m); m.status = null; m.sleepTurns = 0; });
+    battle = null;
+    save();
+    return true;
+  }
+
+  /** 保險：把戰鬥中任何隱藏稀有敵人換成普通怪物（含雙打第二隻、連續波次） */
+  function replaceHiddenEnemies(pool) {
+    if (!battle || battle.boss) return;
+    var all = [];
+    (battle.waves || []).forEach(function (e) { if (all.indexOf(e) < 0) all.push(e); });
+    (battle.enemies || []).forEach(function (e) { if (all.indexOf(e) < 0) all.push(e); });
+    if (battle.enemy && all.indexOf(battle.enemy) < 0) all.push(battle.enemy);
+    all.forEach(function (e) {
+      if (!e || !(e._hiddenRare || isHiddenSpecies(e.sid))) return;
+      var sid = normalSidFrom(pool, null);
+      if (!sid) return;
+      var fresh = makeEnemy(sid, Math.max(1, e.level - 3));
+      var keep = { _elite: e._elite, _burnElite: e._burnElite };
+      Object.keys(e).forEach(function (k) { delete e[k]; });
+      Object.keys(fresh).forEach(function (k) { e[k] = fresh[k]; });
+      if (keep._elite) e._elite = true;
+      if (keep._burnElite) e._burnElite = true;
+      state.dexSeen[sid] = true;
+    });
+  }
   function startGrindBattle(row) {
     if (state.party.every(function (m) { return m.hp <= 0; })) {
       renderHub();
@@ -1471,7 +1581,21 @@
     var diff = window.Climb.difficultyFor(state.climbAct, row, "monster");
     var pool = window.Climb.enemyPools(state.climbAct, !!diff.weakPool);
     var sid = pool[randInt(pool.length)];
+    var noHiddenG = takeHiddenSkip("grind", row); // 上次在這層對隱藏稀有逃跑／戰敗／中途關閉
+    var hChanceFarm = state.climbAct >= 3 ? 0.05 : (state.climbAct >= 2 ? 0.025 : 0);
+    if (!noHiddenG && Math.random() < hChanceFarm) {
+      var hPoolF = window.Climb.hiddenEncounterPool(state.climbAct);
+      if (hPoolF && hPoolF.length) sid = hPoolF[randInt(hPoolF.length)];
+    }
     var enemy = makeEnemy(sid, diff.level);
+    if (isHiddenSpecies(sid)) {
+      enemy.level = Math.max(enemy.level, diff.level + 3);
+      enemy.iv.hp = Math.min(31, (enemy.iv.hp || 0) + 8);
+      enemy.iv.atk = Math.min(31, (enemy.iv.atk || 0) + 8);
+      enemy.iv.def = Math.min(31, (enemy.iv.def || 0) + 6);
+      enemy.iv.spd = Math.min(31, (enemy.iv.spd || 0) + 6);
+      enemy.hp = maxHp(enemy);
+    }
     state.dexSeen[sid] = true;
     var first = 0;
     for (var i = 0; i < state.party.length; i++) if (state.party[i].hp > 0) { first = i; break; }
@@ -1509,13 +1633,14 @@
       subjectProc: {}
     };
     finalizeDoubleBattle(diff, pool, false);
+    if (noHiddenG) replaceHiddenEnemies(pool);
     renderBattle();
     var intro;
     if (battle.double) {
       intro = window.Climb.actMeta(state.climbAct).name + " R" + (row + 1) + "「同層刷怪・雙打」——野生的 " +
         SPECIES[battle.enemies[0].sid].name + " 與 " + SPECIES[battle.enemies[1].sid].name + " 同時出現了！";
     } else {
-      intro = window.Climb.actMeta(state.climbAct).name + " R" + (row + 1) + "「同層刷怪」——野生的 " + SPECIES[enemy.sid].name + " 出現了！（刷怪不會前進地圖）";
+      intro = window.Climb.actMeta(state.climbAct).name + " R" + (row + 1) + "「同層刷怪」——野生的 " + wildName(enemy.sid) + " 出現了！（刷怪不會前進地圖）";
     }
     say(intro, function () {
       if (battle.double) {
@@ -1532,6 +1657,7 @@
     var waves = [];
     var count = diff.waves || 1;
     var bossId = state.climbMap.bossId;
+    var noHiddenN = !diff.boss && takeHiddenSkip("node", node.id); // 上次在這節點對隱藏稀有逃跑／戰敗／中途關閉
     for (var i = 0; i < count; i++) {
       var sid;
       if (diff.boss && i === count - 1) sid = bossId;
@@ -1541,11 +1667,31 @@
         while (tries < 6 && waves.length && waves[waves.length - 1].sid === sid && pool.length > 1) {
           sid = pool[randInt(pool.length)]; tries++;
         }
+        if (node.type !== "boss") {
+          var hChance = state.climbAct >= 2 ? 0.03 : 0;
+          if (state.climbAct >= 3) hChance = 0.07;
+          if (state.climbAct >= 4) hChance = 0.10;
+          if (node.type === "elite" || node.type === "burn_elite") hChance += 0.06;
+          if (node.row >= 10) hChance += 0.03;
+          if (!noHiddenN && Math.random() < hChance) {
+            var hPool = window.Climb.hiddenEncounterPool(state.climbAct);
+            if (hPool && hPool.length) sid = hPool[randInt(hPool.length)];
+          }
+        }
       }
       var lv = diff.level + (i > 0 && !diff.boss ? Math.floor(i / 2) : 0);
       if (diff.boss && i === count - 1) lv = diff.level;
       if (node.type === "burn_elite") lv += 1;
       var enemy = makeEnemy(sid, lv);
+      if (isHiddenSpecies(sid)) {
+        enemy.level = Math.max(enemy.level, lv + 3);
+        enemy.iv.hp = Math.min(31, (enemy.iv.hp || 0) + 8);
+        enemy.iv.atk = Math.min(31, (enemy.iv.atk || 0) + 8);
+        enemy.iv.def = Math.min(31, (enemy.iv.def || 0) + 6);
+        enemy.iv.spd = Math.min(31, (enemy.iv.spd || 0) + 6);
+        enemy.hp = maxHp(enemy);
+        enemy._hiddenRare = true;
+      }
       if (node.type === "burn_elite") {
         enemy.iv.hp = Math.min(31, (enemy.iv.hp || 0) + 10);
         enemy.iv.atk = Math.min(31, (enemy.iv.atk || 0) + 6);
@@ -1594,6 +1740,7 @@
     };
     var poolForDouble = window.Climb.enemyPools(state.climbAct, !!diff.weakPool);
     finalizeDoubleBattle(diff, poolForDouble, node.type === "elite" || node.type === "burn_elite");
+    if (noHiddenN) replaceHiddenEnemies(poolForDouble);
     renderBattle();
     var label = window.Climb.NODE_TYPES[node.type].name;
     var intro;
@@ -1604,7 +1751,7 @@
       intro = metaActLine() + "「" + label + "」——" +
         (battle.waves.length > 1
           ? ("連續戰鬥 " + battle.waves.length + " 隻！第 1 隻是 " + SPECIES[battle.enemy.sid].name + "！")
-          : ((battle.boss ? "頭目 " : "野生的 ") + SPECIES[battle.enemy.sid].name + " 出現了！"));
+          : ((battle.boss ? "頭目 " : "野生的 ") + wildName(battle.enemy.sid) + " 出現了！"));
     }
     if (node.type === "burn_elite") intro += "（火焰強化・高風險，勝利可獲鑰匙🔥）";
     function afterGo() {
@@ -1909,20 +2056,50 @@
     });
   }
 
+  /* ======================= v1.2 保管箱精靈換金幣 =======================
+   * 只可以換「保管箱」入面嘅精靈；隊伍中的精靈要先放進保管箱。
+   * 金額：1 ＋（進化階段－1）＋（Lv10 以上＋1）＋（★隱藏稀有＋1），上限 4。
+   * 精靈球 5 金幣，所以任何精靈換到的金幣都一定少過一顆最便宜的球，
+   * 亦唔多過打贏一場普通戰鬥（捕捉本身已會得到戰鬥金幣）。
+   */
+  var BOX_SELL_MAX = 4;
+  function boxSellGold(m) {
+    var sp = SPECIES[m && m.sid];
+    if (!sp) return 1;
+    var stage = Math.max(1, sp.stage || 1);
+    var g = 1 + (stage - 1);
+    if ((m.level || 1) >= 10) g += 1;
+    if (isHiddenSpecies(m.sid)) g += 1;
+    return Math.max(1, Math.min(BOX_SELL_MAX, g));
+  }
+  function boxSellBreakdown(m) {
+    var sp = SPECIES[m.sid];
+    var stage = Math.max(1, sp.stage || 1);
+    var parts = ["基本 1"];
+    if (stage > 1) parts.push("第 " + stage + " 階段 ＋" + (stage - 1));
+    if ((m.level || 1) >= 10) parts.push("Lv10 以上 ＋1");
+    if (isHiddenSpecies(m.sid)) parts.push("★隱藏稀有 ＋1");
+    var raw = 1 + (stage - 1) + ((m.level || 1) >= 10 ? 1 : 0) + (isHiddenSpecies(m.sid) ? 1 : 0);
+    return parts.join("、") + (raw > BOX_SELL_MAX ? "（最多 " + BOX_SELL_MAX + "）" : "");
+  }
+
   var partySelected = null;
   function openParty() {
     var body = '<div class="section-label">隊伍（' + state.party.length + "／" + CFG.PARTY_MAX + "）　點選一隻夥伴，再選擇要做的事</div>" +
       '<div class="mon-list" id="party-list"></div>' +
       '<div class="row-actions" id="party-actions"></div>' +
-      '<div class="section-label">保管箱（精靈牧場）：' + state.box.length + " 隻</div>" +
-      '<div class="mon-list" id="box-list"></div>';
+      '<div class="section-label" id="box-label">保管箱（精靈牧場）：' + state.box.length + " 隻</div>" +
+      '<div class="box-sell-note" id="box-sell-note">💰 保管箱裡的精靈可以換成少量金幣（1～' + BOX_SELL_MAX + ' 金幣）。隊伍中的精靈要先「放進保管箱」才可以換。</div>' +
+      '<div class="mon-list box-list" id="box-list"></div>';
     var bd = modal("隊伍／保管箱", body, "", function () { renderPartyLists(bd); });
   }
   function renderPartyLists(bd) {
+    bd = bd || $("#modal"); // openParty 的 onMount 執行時 bd 變數仲未賦值，改用當前彈窗
     function build(list, where, container) {
       container.innerHTML = list.length ? "" : '<p style="font-size:14px">（沒有精靈）</p>';
       list.forEach(function (m, i) {
         var b = document.createElement("button");
+        var host = container;
         b.className = "mon-card" + (partySelected && partySelected.where === where && partySelected.index === i ? " active" : "") + (m.hp <= 0 ? " fainted-card" : "");
         b.innerHTML = monCardHtml(m, where === "party" && i === 0 ? '<div class="m-sub">★ 目前排第一位（戰鬥先發）</div>' : "");
         b.onclick = function () {
@@ -1930,12 +2107,34 @@
           window.SFX.play("cursor");
           renderPartyLists(bd);
         };
-        container.appendChild(b);
+        if (where === "box") {
+          // 每隻保管箱精靈旁邊有自己的「換金幣」按鈕（按鈕不能放在卡片 button 裡面）
+          host = document.createElement("div");
+          host.className = "box-slot";
+          host.appendChild(b);
+          var sb = document.createElement("button");
+          var g = boxSellGold(m);
+          sb.type = "button";
+          sb.className = "btn btn-small box-sell-btn";
+          sb.setAttribute("data-sell-index", String(i));
+          sb.setAttribute("aria-label", "把 " + SPECIES[m.sid].name + " Lv" + m.level + " 換成 " + g + " 金幣");
+          sb.textContent = "💰 換 " + g + " 金";
+          sb.onclick = function (ev) {
+            ev.stopPropagation();
+            window.SFX.play("cursor");
+            openBoxSellConfirm(bd, m);
+          };
+          host.appendChild(sb);
+        }
+        if (host !== container) container.appendChild(host);
+        else container.appendChild(b);
       });
       fillSprites(container);
     }
     build(state.party, "party", $("#party-list", bd));
     build(state.box, "box", $("#box-list", bd));
+    var bl = $("#box-label", bd);
+    if (bl) bl.textContent = "保管箱（精靈牧場）：" + state.box.length + " 隻";
     var act = $("#party-actions", bd);
     act.innerHTML = "";
     if (partySelected) {
@@ -1973,6 +2172,74 @@
       return b;
     }
   }
+  function syncCampBoxCount() {
+    var cp = $("#camp-party");
+    if (!cp) return;
+    var old = cp.querySelector(".camp-box-count");
+    if (old) old.remove();
+    if (state.box.length) cp.insertAdjacentHTML("beforeend", '<span class="camp-box-count" style="font-size:13px">保管箱：' + state.box.length + " 隻</span>");
+  }
+  function closeBoxSellConfirm(bd) {
+    var ov = bd && bd.querySelector(".box-sell-overlay");
+    if (ov) ov.remove();
+  }
+  function openBoxSellConfirm(bd, m) {
+    bd = bd || $("#modal");
+if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
+    closeBoxSellConfirm(bd);
+    var sp = SPECIES[m.sid];
+    var g = boxSellGold(m);
+    var hidden = isHiddenSpecies(m.sid);
+    var stage = Math.max(1, sp.stage || 1);
+    var warns = [];
+    if (hidden) warns.push("★ 這是隱藏稀有精靈，很難再遇到！");
+    if (stage >= 4) warns.push("⚠ 這是第 " + stage + " 階段的高階精靈，辛苦養成的！");
+    if ((m.level || 1) >= 15) warns.push("⚠ 這隻已經 Lv" + m.level + "，等級很高！");
+    var ov = document.createElement("div");
+    ov.className = "box-sell-overlay";
+    ov.id = "box-sell-confirm";
+    ov.innerHTML = '<div class="box-sell-dialog pxbox" role="dialog" aria-modal="true" aria-labelledby="box-sell-title">' +
+      '<h3 id="box-sell-title">確定要換金幣嗎？</h3>' +
+      '<div class="box-sell-mon"><div class="m-sprite" data-sprite-name="' + sp.sprite + '"></div>' +
+      '<div><div class="m-name">' + esc(sp.name) + (hidden ? " ★" : "") + ' <span style="font-family:var(--font-pixel);font-weight:400">Lv' + m.level + "</span></div>" +
+      '<div class="m-sub">第 ' + stage + " 階段・保管箱</div></div></div>" +
+      '<p class="box-sell-gain">換成 <b>🪙 ' + g + " 金幣</b>（" + esc(boxSellBreakdown(m)) + "）</p>" +
+      '<p class="box-sell-after">換了之後，你會有 🪙 ' + (state.gold + g) + " 金幣。</p>" +
+      (warns.length ? '<div class="box-sell-warn">' + warns.map(esc).join("<br>") + "</div>" : "") +
+      '<p class="box-sell-final">換掉後這隻精靈會離開保管箱，<b>不能復原</b>。</p>' +
+      '<div class="box-sell-actions"><button class="btn" id="box-sell-no">取消</button>' +
+      '<button class="btn btn-danger" id="box-sell-yes">確定換 ' + g + " 金</button></div></div>";
+    bd.appendChild(ov);
+    fillSprites(ov);
+    $("#box-sell-no", ov).onclick = function () {
+      window.SFX.play("cursor");
+      closeBoxSellConfirm(bd);
+    };
+    ov.onclick = function (ev) { if (ev.target === ov) { window.SFX.play("cursor"); closeBoxSellConfirm(bd); } };
+    $("#box-sell-yes", ov).onclick = function () {
+      var idx = state.box.indexOf(m);
+      closeBoxSellConfirm(bd);
+      if (idx < 0) return; // 已經不在保管箱（例如重複點擊）
+      var gain = boxSellGold(m);
+      state.box.splice(idx, 1);
+      state.gold += gain;
+      if (partySelected && partySelected.where === "box") {
+        if (partySelected.index === idx) partySelected = null;
+        else if (partySelected.index > idx) partySelected.index -= 1;
+      }
+      save();
+      window.SFX.play("select");
+      var body = $(".modal-body", bd);
+      var top = body ? body.scrollTop : 0;
+      renderPartyLists(bd);
+      if (body) body.scrollTop = top;
+      updateGoldChip();
+      syncCampBoxCount();
+      toast("💰 " + sp.name + " 換成了 " + gain + " 金幣！（持有 " + state.gold + "）");
+    };
+    setTimeout(function () { var no = $("#box-sell-no", ov); if (no) no.focus(); }, 0);
+  }
+
   function refreshHubParty() {
     if (view === "hub") { renderHub.keepSelection = true; var sel = partySelected; renderHub(); openParty(); partySelected = sel; if (partySelected) renderPartyLists($("#modal")); }
   }
@@ -2032,11 +2299,15 @@
         var caught = state.dexCaught[id];
         var seen = state.dexSeen[id];
         var no = ("00" + globalNo).slice(-3);
+        var isHidden = !!(sp.hidden || sp.rarity === "hidden");
         if (!seen) {
-          sections += '<div class="dex-cell unknown"><div>#' + no + '</div><div>？？？</div></div>';
+          sections += '<div class="dex-cell unknown' + (isHidden ? " dex-hidden" : "") + '"><div>#' + no + '</div><div>' +
+            (isHidden ? "★？？？" : "？？？") + "</div></div>";
           return;
         }
-        sections += '<div class="dex-cell"><div>#' + no + "</div><div class='m-sprite' data-sprite-name='" +
+        sections += '<div class="dex-cell' + (isHidden ? " dex-hidden" : "") + '"><div>#' + no +
+          (isHidden ? ' <span class="tag-hidden-mini">★隱藏</span>' : "") +
+          "</div><div class='m-sprite' data-sprite-name='" +
           sp.sprite + "' data-scale='2'></div><div>" + (caught ? esc(sp.name) : "？？？") +
           "</div>" + (caught ? typeBadgesHtml(id) : "") + "</div>";
       });
@@ -2154,7 +2425,7 @@
     var intro = "第 " + floor + " 層「" + f.name + "」——" +
       (battle.waves.length > 1
         ? ("連續戰鬥 " + battle.waves.length + " 隻！第 1 隻是 " + (battle.boss && battle.waveIndex === battle.waves.length - 1 ? "頭目 " : "野生的 ") + SPECIES[battle.enemy.sid].name + "！")
-        : ((battle.boss ? "頭目 " : "野生的 ") + SPECIES[battle.enemy.sid].name + " 出現了！"));
+        : ((battle.boss ? "頭目 " : "野生的 ") + wildName(battle.enemy.sid) + " 出現了！"));
     say(intro, function () {
       say("去吧！" + SPECIES[activeMon().sid].name + "！", function () { showCommands(); });
     });
@@ -2548,11 +2819,15 @@
     var namePrefix = opts.boss ? "頭目 " : "";
     var activeMark = opts.active ? "✦ " : "";
     var targetMark = opts.targeted ? "◎ " : "";
+    var hiddenMark = (sp.hidden || sp.rarity === "hidden") ? "★ " : "";
     el.classList.toggle("hud-active", !!opts.active);
     el.classList.toggle("hud-target", !!opts.targeted);
+    el.classList.toggle("hud-hidden", !!(sp.hidden || sp.rarity === "hidden"));
     el.innerHTML =
-      '<div class="hud-row"><span class="hud-name">' + targetMark + activeMark + namePrefix + esc(sp.name) + '</span><span class="hud-lv">Lv' + mon.level + "</span></div>" +
-      '<div class="hud-tags">' + typeBadgesHtml(mon.sid) + statusHtml(mon, opts.extraStatus || "") + stagesHtml(stages || { atk: 0, def: 0, spd: 0 }) +
+      '<div class="hud-row"><span class="hud-name">' + targetMark + activeMark + hiddenMark + namePrefix + esc(sp.name) + '</span><span class="hud-lv">Lv' + mon.level + "</span></div>" +
+      '<div class="hud-tags">' + typeBadgesHtml(mon.sid) +
+      ((sp.hidden || sp.rarity === "hidden") ? '<span class="tag tag-hidden">★ 隱藏稀有</span>' : "") +
+      statusHtml(mon, opts.extraStatus || "") + stagesHtml(stages || { atk: 0, def: 0, spd: 0 }) +
       (opts.boss ? '<span class="tag" style="background:#f2bfae">無法捕捉</span>' :
         (opts.capturable && r < CFG.CAPTURE_HP_RATIO ? '<span class="tag" style="background:#ffe08a">可捕捉！</span>' : "")) + "</div>" +
       '<div class="hud-hpbar"><span class="hp-label">HP</span><div class="bar' + hpClass(r) + '"><i style="width:' + (r * 100) + '%"></i></div></div>' +
@@ -2685,6 +2960,7 @@
       '<button class="btn cmd-item" data-cmd="item" id="cmd-item"><span class="key">5</span>道具</button>' +
       '<button class="btn cmd-catch" data-cmd="capture" id="cmd-capture"' + (capOk ? "" : " disabled") + ' title="' + capTitle + '"><span class="key">6</span>捕捉</button>' +
       '<button class="btn cmd-switch" data-cmd="switch" id="cmd-switch"><span class="key">7</span>換夥伴</button>' +
+      '<button class="btn cmd-flee" data-cmd="flee" id="cmd-flee" title="逃跑：退回原本的階梯，不會推進進度（和戰敗一樣）"><span class="key">8</span>🏃 逃跑</button>' +
       "</div>";
     bindTargetPicker();
     $all("[data-cmd]").forEach(function (b) {
@@ -2695,6 +2971,7 @@
         if (cmd === "tactic") { openTactics(); return; }
         if (cmd === "item") { openBattleItems(); return; }
         if (cmd === "attack") { openAttackSkills(); return; }
+        if (cmd === "flee") { confirmFlee(); return; }
         if (cmd === "heal" && !canUseElementSkill(activeMon(), HEAL_ELEMENT)) {
           toast("只有" + elementName(HEAL_ELEMENT) + "屬性的精靈才能使用治療！");
           return;
@@ -2864,7 +3141,11 @@
     if (e.status && CFG.STATUS_CATCH_MULT[e.status]) statusMult = CFG.STATUS_CATCH_MULT[e.status];
     var ballMult = CFG.BALL_MULT[ballKey] || 1;
     var relicMult = hasRelic("catch_glove") ? 1.2 : 1;
-    return clamp(base * statusMult * ballMult * relicMult * 0.85, 0.05, 0.95);
+    var spMult = 1;
+    var spE = SPECIES[e.sid];
+    if (spE && typeof spE.catchMult === "number") spMult = spE.catchMult;
+    else if (spE && (spE.hidden || spE.rarity === "hidden")) spMult = 0.30;
+    return clamp(base * statusMult * ballMult * relicMult * spMult * 0.85, 0.03, 0.95);
   }
 
   function useBall(ballKey) {
@@ -2904,7 +3185,7 @@
   /* v3.3：屬性特殊技能只出該屬性對應科目的題目；普通攻擊／防禦／捕捉／非屬性特技五力隨機 */
   function forcedSubjectFor(action) {
     if (action === "attack") return battle.skillElement ? (D.ELEMENT_SUBJECT[battle.skillElement] || null) : null;
-    if (action === "heal") return D.ELEMENT_SUBJECT[HEAL_ELEMENT] || "chinese";
+    if (action === "heal") return D.ELEMENT_SUBJECT[HEAL_ELEMENT] || "kanji";
     if (action === "tactic") {
       var el = TACTIC_ELEMENT[battle.tactic];
       return el ? (D.ELEMENT_SUBJECT[el] || null) : null;
@@ -2924,6 +3205,15 @@
     save();
   }
 
+  /* ======================= v1.2 婉轉提示＋第三幕起禁用提示 ======================= */
+  function hintsLockedForAct() {
+    return ((state && state.climbAct) || 1) >= 3;
+  }
+  function softHintFor(q) {
+    if (window.SoftHints && typeof window.SoftHints.forQuestion === "function") return window.SoftHints.forQuestion(q);
+    return "先看清楚題目在問什麼，找出關鍵字，再回想學過的相關概念。";
+  }
+
   function renderQuiz() {
     battle.phase = "quiz";
     var q = battle.question;
@@ -2935,6 +3225,7 @@
     var hintN = state.bag.hintcard || 0;
     var freeCut = hasRelic("cut_charm") && !battle.cutUsed && !battle._charmCutUsed;
     var autoHint = hasRelic("wise_quill");
+    var hintsOff = hintsLockedForAct();
     bb.innerHTML =
       '<div class="quiz-panel" id="quiz-panel">' +
       '<div class="pxbox quiz-q">' +
@@ -2945,7 +3236,9 @@
       '<div class="quiz-hint" id="quiz-hint">' + (battle.attempt === 2 ? "再試一次！這次答對的話，效果會減半。" : "選出正確答案（可按鍵盤 1–4）") + "</div>" +
       '<div class="quiz-helpers" id="quiz-helpers">' +
       '<button class="btn btn-small" id="use-cut"' + ((!freeCut && cutN <= 0) || battle.cutUsed || battle.wrongChoices.length >= 2 ? " disabled" : "") + '>' + (freeCut ? "✂ 刪去護符" : ("🪙 刪去卡（剩 " + cutN + "）")) + '</button>' +
-      '<button class="btn btn-small" id="use-hint"' + ((!autoHint && hintN <= 0) || battle.hintUsed ? " disabled" : "") + '>' + (autoHint ? "✒ 智慧羽筆" : ("💡 提示卡（剩 " + hintN + "）")) + '</button>' +
+      (hintsOff
+        ? '<button class="btn btn-small hint-locked" id="use-hint" disabled title="第三幕起無提示">🚫 第三幕起無提示</button>'
+        : '<button class="btn btn-small" id="use-hint"' + ((!autoHint && hintN <= 0) || battle.hintUsed ? " disabled" : "") + '>' + (autoHint ? "✒ 智慧羽筆" : ("💡 提示卡（剩 " + hintN + "）")) + '</button>') +
       "</div>" +
       '<div class="hint-box" id="hint-box" hidden></div>' +
       "</div>" +
@@ -2988,6 +3281,7 @@
       toast("刪去了 2 個錯誤選項！");
     };
     $("#use-hint").onclick = function () {
+      if (hintsLockedForAct()) return;
       if (battle.hintUsed) return;
       if (!(hasRelic("wise_quill")) && (state.bag.hintcard || 0) <= 0) return;
       if (!hasRelic("wise_quill")) state.bag.hintcard--;
@@ -2996,20 +3290,18 @@
       save();
       renderQuiz();
       var box = $("#hint-box");
-      // 不直接給字母：從解釋取關鍵提示
-      var hint = q.explanation.replace(/答案是[^。]*/g, "").slice(0, 60);
-      if (!hint) hint = "想想「" + SUBJECTS[q.subject].name + "」這一科的關鍵概念！";
       box.hidden = false;
-      box.textContent = "提示：" + hint + (hint.length >= 60 ? "…" : "");
+      box.textContent = "提示：" + softHintFor(q);
     };
     function showHintBox() {
       var box2 = $("#hint-box");
       if (!box2) return;
-      var hint2 = q.explanation.replace(/答案是[^。]*/g, "").slice(0, 60);
       box2.hidden = false;
-      box2.textContent = "提示：" + (hint2 || ("想想「" + SUBJECTS[q.subject].name + "」這一科的關鍵概念！"));
+      box2.textContent = "提示：" + softHintFor(q);
     }
-    if (battle.hintUsed) showHintBox();
+    if (hintsOff) {
+      // 第三幕／終幕：不顯示任何提示，智慧羽筆也不會自動出提示
+    } else if (battle.hintUsed) showHintBox();
     else if (hasRelic("wise_quill")) {
       battle.hintUsed = true;
       showHintBox();
@@ -3321,10 +3613,24 @@
         window.SFX.play("caught");
         var e = battle.enemy;
         var em0 = $("#enemy-mon"); if (em0) em0.classList.add("fainted");
-        var mon = makeMon(e.sid, e.level);
+        var caughtSp = SPECIES[e.sid];
+        var catchSid = e.sid;
+        var catchLevel = e.level;
+        var hiddenReset = false;
+        if (caughtSp && (caughtSp.hidden || caughtSp.rarity === "hidden")) {
+          catchSid = caughtSp.baseStageId || e.sid.replace(/\d+$/, "1");
+          catchLevel = 1;
+          hiddenReset = true;
+          state.dexSeen[e.sid] = true;
+          state.dexCaught[e.sid] = true;
+          state.dexSeen[catchSid] = true;
+        }
+        var mon = makeMon(catchSid, catchLevel);
         mon.iv = e.iv ? deepClone(e.iv) : mon.iv;
         mon.nature = e.nature || mon.nature;
-        mon.hp = Math.max(1, Math.min(maxHp(mon), e.hp || 1));
+        mon.exp = 0;
+        mon.hp = maxHp(mon);
+        if (!hiddenReset) mon.hp = Math.max(1, Math.min(maxHp(mon), e.hp || 1));
         var where = addCaught(mon);
         checkEvolutions();
         // 捕捉成功：視為這隻被收服，移出波次勝利條件——直接清關該波並視同擊敗
@@ -3334,6 +3640,9 @@
         battle.over = true;
         var msg = (half ? "險勝收服！" : "收服成功！") + SPECIES[e.sid].name + " 成為你的夥伴了！（🪙 +" + gold + "）" +
           (where === "box" ? "隊伍已滿，已送到保管箱。" : "已加入隊伍。");
+        if (hiddenReset) {
+          msg += "★ 隱藏精靈的力量收斂了——它回到 Lv1・第一階（" + SPECIES[catchSid].name + "），需要重新慢慢養成，練成後會非常強大！";
+        }
         say(msg, function () {
           // 捕捉後跳過剩餘波次？較合理：收服當前這隻後若還有下一隻就繼續
           battle.over = false;
@@ -3843,8 +4152,58 @@
     return '<div style="width:min(520px,100%)">' + rows + "</div>";
   }
 
+  /* ======================= v1.2 逃跑 ======================= */
+  var FLEE_MESSAGE = "你選擇逃跑，退回原本的階梯（未推進進度）。";
+  function confirmFlee() {
+    if (!battle || battle.over || $("#flee-overlay")) return;
+    var ov = document.createElement("div");
+    ov.className = "overlay-full flee-overlay";
+    ov.id = "flee-overlay";
+    ov.innerHTML = "<h2>要逃跑嗎？</h2>" +
+      '<div class="result-stats">逃跑後會回到營地，停在原本的階梯。<br>這場戰鬥不會推進進度，已經打倒的怪物所得會保留。</div>' +
+      '<div class="flee-actions">' +
+      '<button class="btn btn-primary" id="flee-yes">🏃 確定逃跑</button>' +
+      '<button class="btn" id="flee-cancel">繼續戰鬥</button>' +
+      "</div>";
+    screenEl.appendChild(ov);
+    $("#flee-cancel").onclick = function () {
+      window.SFX.play("cursor");
+      if (ov.parentNode) ov.parentNode.removeChild(ov);
+    };
+    $("#flee-yes").onclick = function () {
+      if (ov.parentNode) ov.parentNode.removeChild(ov);
+      fleeBattle();
+    };
+    $("#flee-cancel").focus();
+  }
+  function fleeBattle() {
+    if (!battle || battle.over) return;
+    battle.over = true;
+    battle.fled = true;
+    markHiddenSkip(battle);
+    state.savedBattle = null;
+    window.SFX.play("lose");
+    var ov = document.createElement("div");
+    ov.className = "overlay-full";
+    ov.id = "flee-result";
+    ov.innerHTML = "<h2>逃跑成功</h2>" +
+      '<div id="flee-sprite"></div>' +
+      '<div class="result-stats" id="flee-message">' + FLEE_MESSAGE + "<br>回到營地休息，準備好再挑戰吧！<br>答對 " + battle.stats.correct + " 題　本場金幣 🪙 +" + battle.goldEarned + "</div>" +
+      '<button class="btn btn-primary" id="flee-ok">回到營地</button>';
+    screenEl.appendChild(ov);
+    $("#flee-sprite").appendChild(spriteEl("trainer", 4));
+    $("#flee-ok").onclick = function () {
+      state.party.concat(state.box).forEach(function (m) { m.hp = maxHp(m); m.status = null; m.sleepTurns = 0; });
+      battle = null;
+      renderHub("🏃 " + FLEE_MESSAGE + "大家休息好了，HP 全部回復！");
+    };
+    save();
+  }
+
   function loseBattle() {
     battle.over = true;
+    markHiddenSkip(battle);
+    state.savedBattle = null;
     window.SFX.play("lose");
     var ov = document.createElement("div");
     ov.className = "overlay-full";
@@ -3860,6 +4219,7 @@
       battle = null;
       renderHub("大家休息好了，HP 全部回復！");
     };
+    save();
   }
 
   /* ======================= 五力全能進度 ======================= */
@@ -3867,7 +4227,7 @@
     var map = { vocab: false, kanji: false, grammar: false, conjugation: false, dialogue: false };
     allOwned().forEach(function (m) {
       var sp = SPECIES[m.sid];
-      if (sp && sp.line !== "boss" && !sp.evolvesTo) {
+      if (isTopTierSpecies(sp)) {
         map[sp.subject] = true;
       }
     });
@@ -4131,7 +4491,10 @@
   document.addEventListener("keydown", function (ev) {
     var k = ev.key;
     if ($("#modal")) {
-      if (k === "Escape") closeModal();
+      if (k === "Escape") {
+        var sellOv = $("#box-sell-confirm");
+        if (sellOv) sellOv.remove(); else closeModal();
+      }
       return;
     }
     if ($("#evo-overlay")) {
@@ -4146,8 +4509,12 @@
         if (ob && !ob.disabled) ob.click();
         return;
       }
-      if (battle.phase === "command" && /^[1-7]$/.test(k)) {
-        var map = { 1: "cmd-attack", 2: "cmd-defend", 3: "cmd-heal", 4: "cmd-tactic", 5: "cmd-item", 6: "cmd-capture", 7: "cmd-switch" };
+      if ($("#flee-overlay")) {
+        if (k === "Escape") { ev.preventDefault(); var fc = $("#flee-cancel"); if (fc) fc.click(); }
+        return;
+      }
+      if (battle.phase === "command" && /^[1-8]$/.test(k)) {
+        var map = { 1: "cmd-attack", 2: "cmd-defend", 3: "cmd-heal", 4: "cmd-tactic", 5: "cmd-item", 6: "cmd-capture", 7: "cmd-switch", 8: "cmd-flee" };
         var cb = $("#" + map[k]);
         if (cb && !cb.disabled) cb.click();
         return;
