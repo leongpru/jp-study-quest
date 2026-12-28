@@ -1069,10 +1069,12 @@
       menu.innerHTML =
         '<button class="btn btn-primary" data-act="continue" id="btn-continue">繼續冒險</button>' +
         '<button class="btn" data-act="new" id="btn-new">新的冒險</button>' +
-        '<button class="btn" data-act="import" id="btn-title-import">💾 匯入存檔碼</button>';
+        '<button class="btn" data-act="import" id="btn-title-import">💾 匯入存檔碼</button>' +
+        '<button class="btn" data-act="help" id="btn-title-help">❓ 遊戲說明</button>';
     } else {
       menu.innerHTML = '<button class="btn btn-primary" data-act="new" id="btn-new">開始冒險</button>' +
-        '<button class="btn" data-act="import" id="btn-title-import">💾 匯入存檔碼</button>';
+        '<button class="btn" data-act="import" id="btn-title-import">💾 匯入存檔碼</button>' +
+        '<button class="btn" data-act="help" id="btn-title-help">❓ 遊戲說明</button>';
     }
     $all("button", menu).forEach(function (b) {
       b.onclick = function () {
@@ -1094,6 +1096,8 @@
           }
         } else if (b.getAttribute("data-act") === "import") {
           openSaveTransfer();
+        } else if (b.getAttribute("data-act") === "help") {
+          if (window.GameHelp) window.GameHelp.open("quick");
         } else if (saved) {
           confirmModal("開始新的冒險？", "目前的存檔（" + esc(saved.trainerName) + "）會被清除，確定嗎？", function () {
             try { localStorage.removeItem(CFG.SAVE_KEY); } catch (e) {}
@@ -1245,6 +1249,7 @@
       '<button class="btn" id="btn-notes">錯題筆記</button>' +
       '<button class="btn" id="btn-chart">屬性相剋表</button>' +
       '<button class="btn" id="btn-mastery">五力進度</button>' +
+      '<button class="btn" id="btn-help">❓ 說明</button>' +
       '<button class="btn" id="btn-sound">音效：' + (state.settings.sound !== false ? "開" : "關") + "</button>" +
       '<button class="btn btn-danger" id="btn-reset">重新開始</button>' +
       '<button class="btn btn-save" id="btn-save-transfer" title="匯出／匯入存檔碼，換裝置接續進度">💾 存檔轉移</button>' +
@@ -1296,6 +1301,7 @@
     $("#btn-notes").onclick = openNotes;
     $("#btn-chart").onclick = openTypeChart;
     if ($("#btn-mastery")) $("#btn-mastery").onclick = function () { modal("五力全能進度", fiveSubjectProgressHtml()); };
+    if ($("#btn-help")) $("#btn-help").onclick = function () { if (window.GameHelp) window.GameHelp.open(); };
     $("#btn-relics").onclick = function () { modal("持有遺物", relicsHtml()); };
     $("#btn-finale-info").onclick = function () { modal("終幕・全知星龍", finaleUnlockHtml()); };
     if ($("#btn-enter-finale")) $("#btn-enter-finale").onclick = function () {
@@ -2583,7 +2589,11 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
       subj: subj,
       targetEnemy: battle.targetEnemy || 0,
       priority: playerPriority(),
-      spd: battleSpd(activeMon(), battle.pStages)
+      spd: battleSpd(activeMon(), battle.pStages),
+      // v1.2.4：每隻各自保存答題當刻的暴擊結果，避免後面那隻覆蓋前面那隻
+      crit: !!battle._critPending,
+      critChance: battle._critChance || 0,
+      critStreak: battle._critStreakAtRoll || 0
     });
   }
   function enqueueEnemyIntents() {
@@ -2633,6 +2643,9 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
         syncDoubleTarget();
         if (enemyGone(battle.enemy)) { next(); return; }
         battle._doubleContinue = next;
+        battle._critPending = !!act.crit;
+        battle._critChance = act.critChance || 0;
+        battle._critStreakAtRoll = act.critStreak || 0;
         runPlayerAction(act.factor, act.prefix || "", act.subj, function () {
           if (!battle || battle.over) return;
           next();
@@ -3409,6 +3422,8 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
       setTimeout(function () { resolveAction(half); }, 450);
     } else if (battle.attempt === 1) {
       window.SFX.play("wrong");
+      // v1.2.4：第一次答錯即斷連擊（之後第二次答對由 1 重新計）
+      battle.critStreak = 0;
       battle.attempt = 2;
       battle.wrongChoices.push(i);
       battle.stats.wrong++;
@@ -3442,6 +3457,11 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
 
   function recordCorrect(subject) {
     battle.stats.correct++;
+    battle.critStreak = (battle.critStreak || 0) + 1;
+    var critChance = Math.min(0.85, 0.12 + battle.critStreak * 0.15);
+    battle._critChance = critChance;
+    battle._critPending = Math.random() < critChance;
+    battle._critStreakAtRoll = battle.critStreak;
     var add = 1 + (hasRelic("evo_catalyst") ? 1 : 0);
     state.subjectCorrect[subject] = (state.subjectCorrect[subject] || 0) + add;
     // subject badges
@@ -3459,6 +3479,8 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
     checkEvolutions();
   }
   function recordWrong(q) {
+    battle.critStreak = 0;
+    battle._critPending = false;
     var exists = state.wrongNotes.some(function (n) { return n.id === q.id; });
     if (!exists) {
       state.wrongNotes.push({
@@ -3599,16 +3621,23 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
       * ef.mult * factor * focusBonus * (stab ? CFG.STAB_MULT : 1) * masteryBonusMult() * rand(CFG.DAMAGE_RANDOM_MIN, CFG.DAMAGE_RANDOM_MAX);
     if (battle._dmgBonus) dmg *= (1 + battle._dmgBonus);
     battle._dmgBonus = 0;
+    var isCrit = !!battle._critPending;
+    var critRatePct = Math.round((battle._critChance || 0.12) * 100);
+    var critStreakNow = battle._critStreakAtRoll || battle.critStreak || 0;
+    battle._critPending = false;
+    if (isCrit) dmg *= 2;
     dmg = Math.max(1, Math.round(dmg));
     e.hp = Math.max(0, e.hp - dmg);
     var moveName = normal ? "普通攻擊" : { thunder: "雷電衝擊", water: "水之波動", wind: "旋風斬", grass: "葉刃飛舞", earth: "大地投石" }[attEl];
-    var badges = (stab ? '<span class="log-badge">本系加成！</span>' : "") +
+    var badges = (isCrit ? '<span class="log-badge crit-hit">⚡ 暴擊×2！</span>' : "") +
+      (stab ? '<span class="log-badge">本系加成！</span>' : "") +
       (ef.label ? '<span class="log-badge">' + ef.label + "</span>" : "");
     window.SFX.play("attack");
     say(prefix + SPECIES[m.sid].name + " 使出" + moveName + "！" + badges.replace(/<[^>]+>/g, " "), function () {
-      animateAttack(attEl || "normal", "enemy", ef.mult > 1).then(function () {
+      animateAttack(attEl || "normal", "enemy", ef.mult > 1 || isCrit).then(function () {
         updateHuds();
-        say("造成 " + dmg + " 點傷害！" + (stab ? " 本系加成！" : "") + (ef.label ? " " + ef.label : ""), function () {
+        var critNote = isCrit ? " ⚡ 暴擊！(連擊 " + critStreakNow + "，暴擊率 " + critRatePct + "%)" : "";
+        say("造成 " + dmg + " 點傷害！" + critNote + (stab ? " 本系加成！" : "") + (ef.label ? " " + ef.label : ""), function () {
           if (e.hp <= 0) { onEnemyDefeated(); return; }
           showEvolutionThen(then);
         });
@@ -3754,12 +3783,18 @@ if (!bd || state.box.indexOf(m) < 0) return; // 只處理保管箱裡的精靈
       var power = t.power || CFG.QUICK_STRIKE_POWER;
       var dmg = (battleAtk(m, battle.pStages) * 1.6 + 4 - battleDef(e, battle.eStages) * 0.4) * (CFG.DAMAGE_SCALE || 1)
         * ef.mult * factor * power * (stab ? CFG.STAB_MULT : 1) * masteryBonusMult() * rand(CFG.DAMAGE_RANDOM_MIN, CFG.DAMAGE_RANDOM_MAX);
+      var qCrit = !!battle._critPending;
+      var qCritRate = Math.round((battle._critChance || 0.12) * 100);
+      var qStreak = battle._critStreakAtRoll || battle.critStreak || 0;
+      battle._critPending = false;
+      if (qCrit) dmg *= 2;
       dmg = Math.max(1, Math.round(dmg));
       e.hp = Math.max(0, e.hp - dmg);
       window.SFX.play("attack");
-      animateAttack(attEl, "enemy", ef.mult > 1).then(function () {
+      animateAttack(attEl, "enemy", ef.mult > 1 || qCrit).then(function () {
         updateHuds();
-        say("先制攻擊造成 " + dmg + " 點傷害！" + (stab ? " 本系加成！" : "") + (ef.label ? " " + ef.label : ""), function () {
+        var qCritNote = qCrit ? " ⚡ 暴擊！(連擊 " + qStreak + "，暴擊率 " + qCritRate + "%)" : "";
+        say("先制攻擊造成 " + dmg + " 點傷害！" + qCritNote + (stab ? " 本系加成！" : "") + (ef.label ? " " + ef.label : ""), function () {
           if (e.hp <= 0) { onEnemyDefeated(); return; }
           showEvolutionThen(then);
         });
